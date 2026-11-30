@@ -103,7 +103,11 @@ input[type=text]{width:100%;font:600 20px var(--body);padding:14px;border-radius
 canvas#fx{position:fixed;inset:0;pointer-events:none;z-index:30}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01s!important;animation-iteration-count:1!important}}
 @media (min-width:900px){.wrap{max-width:520px}}
+.vs{display:flex;justify-content:space-between;font:400 24px var(--disp);letter-spacing:2px;margin-top:10px;color:var(--mute)}
+.vs b{color:var(--text);font-weight:400;font-size:34px}.vs .lead,.vs .lead b{color:#3ddc84}
+#roomIn{text-transform:uppercase;letter-spacing:4px}
 </style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
 </head>
 <body>
 
@@ -121,7 +125,7 @@ canvas#fx{position:fixed;inset:0;pointer-events:none;z-index:30}
   </div>
   <h1>Punch<br>Challenge</h1>
   <p class="tag">How Fast Can You Punch in 60 Seconds?</p>
-  <button class="btn big" id="startBtn">Start game</button>
+  <div class="row" style="flex-wrap:nowrap"><button class="btn big" id="startBtn" style="flex:1;font-size:32px">Solo</button><button class="btn big" id="mpBtn" style="flex:1;font-size:32px;animation:none">Multiplayer</button></div>
   <div class="row">
    <span class="chip"><i class="dot" id="sDot"></i><span id="sTxt">Sensors: not checked yet</span></span>
   </div>
@@ -132,7 +136,7 @@ canvas#fx{position:fixed;inset:0;pointer-events:none;z-index:30}
   </div>
   <details>
    <summary>Sensitivity &amp; calibration</summary>
-   <p class="small" style="text-align:left;margin:10px 0">Lower sensitivity needs harder punches. Throw a punch with the phone in your hand: the white mark is the punch threshold, and the bar must pass it to count. Sensors turn on after you tap Start game.</p>
+   <p class="small" style="text-align:left;margin:10px 0">Lower sensitivity needs harder punches. Throw a punch with the phone in your hand: the white mark is the punch threshold, and the bar must pass it to count. Sensors turn on after you tap Solo or Multiplayer.</p>
    <input type="range" id="sens" min="1" max="10" step="1" aria-label="Sensitivity">
    <div class="row" style="justify-content:space-between"><span class="small">Hard</span><span class="small" id="sensVal"></span><span class="small">Easy</span></div>
    <div class="meter marker" style="margin-top:8px"><i id="calBar"></i><u id="calMark"></u></div>
@@ -148,6 +152,7 @@ canvas#fx{position:fixed;inset:0;pointer-events:none;z-index:30}
   <div class="lbl">TIME LEFT</div>
   <div class="timer" id="timer">60</div>
   <div class="prog"><i id="prog"></i></div>
+  <div id="vs" class="vs" style="display:none"><span id="vsMeW">YOU <b id="vsMe">0</b></span><span id="vsOppW">OPPONENT <b id="vsOpp">0</b></span></div>
  </div>
  <div class="stage" id="stage">
   <div class="impact" id="impact"></div>
@@ -188,6 +193,14 @@ canvas#fx{position:fixed;inset:0;pointer-events:none;z-index:30}
  <button class="btn ghost" id="cancel1">Cancel</button>
 </div></div>
 <div class="ov" id="sensErr"><div class="card"><h3>Sensors not available</h3><p id="errTxt"></p><button class="btn" id="errOk">OK</button></div></div>
+<div class="ov" id="lobby"><div class="card">
+ <h3>Multiplayer</h3>
+ <input type="text" id="roomIn" maxlength="12" value="PUNCH" aria-label="Room code">
+ <button class="btn" id="joinBtn">Join room</button>
+ <p class="small" id="lobbyTxt"></p>
+ <button class="btn" id="mpReady" style="display:none">I'm ready</button>
+ <button class="btn ghost" id="lobbyBack">Back</button>
+</div></div>
 <div class="ov" id="cd"><div class="big3" id="cdNum">3</div></div>
 <div class="ov" id="confirm"><div class="card"><h3 id="cTitle"></h3><p id="cText"></p><button class="btn" id="cYes">Yes</button><button class="btn ghost" id="cNo">No</button></div></div>
 <canvas id="fx"></canvas>
@@ -350,7 +363,7 @@ $('errOk').onclick = () => ov('sensErr', false);
 let playing=false, paused=false, count=0, endAt=0, remainMs=DURATION*1000, tickId=null, wake=null, lastWhole=-1, msgT=null;
 const MSGS = [[0,"LET'S GO!"],[8,"KEEP PUNCHING!"],[22,"FASTER!"],[38,"DON'T STOP!"],[50,"FINAL 10 SECONDS!"]];
 
-$('startBtn').onclick = () => { initAudio(); ov('safety', true); };
+$('startBtn').onclick = () => { if(mp) leaveRoom(); initAudio(); ov('safety', true); };
 $('cancel1').onclick = () => ov('safety', false);
 $('readyBtn').onclick = async () => {
   initAudio();                                   // user gesture: unlocks audio + sensor permission prompt
@@ -371,7 +384,7 @@ function countdown(){
 }
 function resetHud(){
   count=0; $('count').textContent='0'; $('timer').textContent=DURATION; $('prog').style.transform='scaleX(1)';
-  $('game').classList.remove('final'); setMsg("LET'S GO!"); remainMs=DURATION*1000; lastWhole=-1; $('int').style.width='0';
+  $('game').classList.remove('final'); setMsg("LET'S GO!"); remainMs=DURATION*1000; lastWhole=-1; $('int').style.width='0'; updateVs();
 }
 async function begin(){
   playing=true; paused=false; armed=false; lastPunch=performance.now();
@@ -398,17 +411,20 @@ function punch(){
   const i=$('impact'); i.classList.remove('go'); void i.offsetWidth; i.classList.add('go');
   $('stage').classList.remove('shake'); void $('stage').offsetWidth; $('stage').classList.add('shake');
   sfx.punch(); if(navigator.vibrate) navigator.vibrate(15);
+  if(mp){ updateVs(); send({t:'score',n:count}); }
 }
 function cleanup(){
   playing=false; clearInterval(tickId); musicStop(); window.removeEventListener('beforeunload', guard);
   if(wake){ wake.release().catch(()=>{}); wake=null; }
 }
 function finish(){
-  cleanup(); sfx.end(); $('timer').textContent='0'; $('msg').textContent='GREAT EFFORT!';
+  cleanup(); if(mp) send({t:'final',n:count}); sfx.end(); $('timer').textContent='0'; $('msg').textContent='GREAT EFFORT!';
   setTimeout(showResult, 1200);
 }
 $('pauseBtn').onclick = () => {
-  if(!playing) return; paused = true; const left = Math.max(0, endAt-performance.now()); remainMs = left;
+  if(!playing) return;
+  if(mp){ ask('Quit match?','You will forfeit and leave the room.', ok => { if(ok){ cleanup(); send({t:'final',n:count}); matchOn=false; leaveRoom(); show('home'); refreshHome(); } }); return; }
+  paused = true; const left = Math.max(0, endAt-performance.now()); remainMs = left;
   ask('Paused', 'Resume the challenge, or quit and lose this run?', resume => {
     if(resume){ endAt = performance.now()+remainMs; paused=false; armed=false; lastPunch=performance.now(); }
     else { cleanup(); paused=false; show('home'); refreshHome(); }
@@ -430,6 +446,7 @@ function showResult(){
   $('saveBox').style.display = 'flex'; $('afterBox').style.display='none'; $('skipBtn').style.display='';
   $('nameIn').value = store.get('pc_name','') || '';
   if(record){ sfx.record(); confetti(); } else if(count>0) confetti(30);
+  matchOn=false; updateMpResult();
 }
 function save(){
   if(saved) return; saved = true;
@@ -447,9 +464,15 @@ function save(){
 }
 $('saveBtn').onclick = save;
 $('nameIn').addEventListener('keydown', e => { if(e.key==='Enter') save(); });
-$('skipBtn').onclick = () => { if(pendingScore>best){ ask('Skip saving?','Your new personal best will not be saved.', ok=>{ if(ok){ show('home'); refreshHome(); } }); } else { show('home'); refreshHome(); } };
-$('againBtn').onclick = () => { initAudio(); countdown(); };
-$('homeBtn').onclick = () => { show('home'); refreshHome(); };
+const goHome = () => { if(mp) leaveRoom(); show('home'); refreshHome(); };
+$('skipBtn').onclick = () => { if(pendingScore>best){ ask('Skip saving?','Your new personal best will not be saved.', ok=>{ if(ok) goHome(); }); } else goHome(); };
+$('againBtn').onclick = () => {
+  initAudio();
+  if(!mp) return countdown();
+  if(!conn || !conn.open) return goHome();               // rematch: back to the lobby, both tap ready again
+  show('home'); refreshHome(); $('mpReady').style.display=''; $('mpReady').disabled=false; lobbyMsg('Tap "I\'m ready" for a rematch.'); ov('lobby', true);
+};
+$('homeBtn').onclick = goHome;
 
 /* ---------- Confetti ---------- */
 const cv = $('fx'), cx = cv.getContext('2d'); let parts = [], raf = null;
@@ -466,6 +489,80 @@ function frame(){
   raf = parts.length ? requestAnimationFrame(frame) : null; if(!raf) cx.clearRect(0,0,cv.width,cv.height);
 }
 
+/* ---------- Multiplayer (PeerJS): host creates room "punchchallenge-CODE", second player joins it ---------- */
+let mp=false, peer=null, conn=null, isHost=false, myReady=false, oppReady=false, oppScore=0, oppFinal=false, oppLeft=false, matchOn=false;
+const PFX='punchchallenge-';
+const send = o => { try{ if(conn && conn.open) conn.send(o); }catch(e){} };
+const lobbyMsg = t => { $('lobbyTxt').textContent = t; };
+function leaveRoom(){
+  try{ conn && conn.close(); }catch(e){} try{ peer && peer.destroy(); }catch(e){}
+  conn=peer=null; mp=false; myReady=oppReady=false; $('vs').style.display='none'; $('pauseBtn').textContent='Pause';
+}
+function updateVs(){
+  $('vsMe').textContent=count; $('vsOpp').textContent=oppScore;
+  $('vsMeW').classList.toggle('lead', mp && count>oppScore); $('vsOppW').classList.toggle('lead', mp && oppScore>count);
+}
+function updateMpResult(){
+  if(!mp || !$('result').classList.contains('on')) return;
+  const waiting = !oppFinal && !oppLeft;
+  $('rHead').textContent = waiting ? 'WAITING FOR OPPONENT…' : count>oppScore ? 'YOU WIN!' : count<oppScore ? 'YOU LOSE' : 'DRAW';
+  $('rPb').textContent = `You ${count} vs Opponent ${oppScore}` + (oppLeft && !oppFinal ? ' (opponent left early)' : '');
+}
+function wire(c){
+  const onOpen = () => { lobbyMsg('Connected! Tap "I\'m ready" when you are set.'); $('mpReady').style.display=''; $('joinBtn').style.display='none'; $('roomIn').style.display='none'; };
+  c.on('open', onOpen); if(c.open) onOpen();
+  c.on('data', d => {
+    if(!d) return;
+    if(d.t==='full'){ lobbyMsg('This room already has two players. Try another room code.'); $('joinBtn').disabled=false; }
+    else if(d.t==='ready'){ oppReady=true; if(myReady) startMatch(); else lobbyMsg('Opponent is ready.'); }
+    else if(d.t==='start'){ if(myReady) beginMatch(); }
+    else if(d.t==='score'){ oppScore=d.n; updateVs(); }
+    else if(d.t==='final'){ oppScore=d.n; oppFinal=true; updateVs(); updateMpResult(); }
+  });
+  c.on('close', () => {
+    oppLeft=true;
+    if(playing) $('msg').textContent='OPPONENT LEFT';
+    else if($('lobby').classList.contains('on')){ lobbyMsg('Opponent left the room.'); myReady=oppReady=false; $('mpReady').disabled=false; }
+    updateMpResult();
+  });
+}
+function joinRoom(){
+  if(typeof Peer==='undefined'){ lobbyMsg('Could not load PeerJS. Check your internet connection and reload.'); return; }
+  const code = ($('roomIn').value.toUpperCase().replace(/[^A-Z0-9]/g,'') || 'PUNCH'); $('roomIn').value = code;
+  leaveRoom(); mp=true; $('joinBtn').disabled=true; lobbyMsg('Joining room '+code+'…');
+  const asGuest = () => {
+    isHost=false; peer=new Peer();
+    peer.on('open', () => { conn=peer.connect(PFX+code,{reliable:true}); wire(conn);
+      setTimeout(() => { if(conn && !conn.open){ lobbyMsg('Could not reach the room. Try again.'); $('joinBtn').disabled=false; } }, 8000); });
+    peer.on('error', e => { lobbyMsg('Could not join: '+e.type); $('joinBtn').disabled=false; });
+  };
+  peer = new Peer(PFX+code);                                   // first player claims the room code and hosts
+  peer.on('open', () => { isHost=true; lobbyMsg('Room '+code+' created. Waiting for a second player…'); });
+  peer.on('connection', c => {
+    if(conn && conn.open){ c.on('open', () => { c.send({t:'full'}); setTimeout(()=>c.close(),300); }); return; }
+    conn=c; wire(c);
+  });
+  peer.on('error', e => { if(e.type==='unavailable-id'){ peer.destroy(); asGuest(); } else { lobbyMsg('Connection error: '+e.type); $('joinBtn').disabled=false; } });
+}
+function startMatch(){ if(isHost){ send({t:'start'}); beginMatch(); } }   // host triggers the shared countdown
+function beginMatch(){
+  if(matchOn) return; matchOn=true; myReady=oppReady=false; oppScore=0; oppFinal=false; oppLeft=false;
+  ov('lobby', false); ov('safety', false); $('vs').style.display='flex'; $('pauseBtn').textContent='Quit'; countdown();
+}
+$('mpBtn').onclick = () => {
+  initAudio(); leaveRoom(); matchOn=false; $('joinBtn').disabled=false; $('joinBtn').style.display=''; $('roomIn').style.display=''; $('mpReady').style.display='none'; $('mpReady').disabled=false;
+  lobbyMsg('Enter a room code. The first player creates the room, the second joins it.'); ov('lobby', true);
+};
+$('joinBtn').onclick = joinRoom;
+$('lobbyBack').onclick = () => { leaveRoom(); ov('lobby', false); };
+$('mpReady').onclick = async () => {
+  initAudio(); $('mpReady').disabled=true;
+  const ok = await enableSensors();                            // needs a tap: asks for motion permission and verifies data
+  if(!ok){ $('mpReady').disabled=false; return; }
+  myReady=true; send({t:'ready'}); lobbyMsg(oppReady ? 'Starting…' : 'Waiting for your opponent to be ready…');
+  if(oppReady) startMatch();
+};
+
 /* ---------- Settings & init ---------- */
 $('sens').value = sens; $('sensVal').textContent = 'Level '+sens;
 $('sens').oninput = e => { sens = +e.target.value; $('sensVal').textContent='Level '+sens; store.set('pc_sens',sens); placeMark(); };
@@ -474,7 +571,7 @@ placeMark(); setToggles(); refreshHome();
 if(!window.isSecureContext) setStatus('unavailable','needs HTTPS');
 else if(!('DeviceMotionEvent' in window)) setStatus('unavailable','not supported on this device');
 else setStatus('idle','tap Start to enable');
-document.addEventListener('visibilitychange', () => { if(document.hidden && playing && !paused) $('pauseBtn').click(); });
+document.addEventListener('visibilitychange', () => { if(document.hidden && playing && !paused && !mp) $('pauseBtn').click(); });
 document.addEventListener('contextmenu', e => e.preventDefault());
 // Block accidental scroll/zoom gestures during gameplay
 document.addEventListener('touchmove', e => { if(playing) e.preventDefault(); }, {passive:false});
